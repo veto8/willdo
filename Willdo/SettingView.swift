@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct SettingView: View {
     @ObservedObject var vm: NoteViewModel
@@ -74,7 +75,10 @@ struct SettingView: View {
             ) {
                 Toggle("Sync Data", isOn: $sync_data)
                 Button {
-                    Task { await vm.sync() }
+                    savePassword()
+                    let override = password.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !override.isEmpty { vm.cachedPassword = override }
+                    Task { await vm.sync(passwordOverride: override.isEmpty ? nil : override) }
                 } label: {
                     HStack {
                         Text(vm.isSyncing ? "Syncing…" : "Sync Now")
@@ -105,11 +109,6 @@ struct SettingView: View {
                     Spacer()
                     Text("\(vm.pendingCount)")
                         .foregroundColor(vm.pendingCount > 0 ? Color.orange : Color.secondary)
-                }
-                if !vm.syncMessage.isEmpty {
-                    Text(vm.syncMessage)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
                 }
             }
 
@@ -144,19 +143,64 @@ struct SettingView: View {
                         .foregroundColor(.secondary)
                 }
             }
+
+            Section(header: Text("Message")) {
+                if vm.syncMessage.isEmpty {
+                    Text("No sync message yet.")
+                        .foregroundColor(.secondary)
+                } else {
+                    Text(vm.syncMessage)
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(.vertical, 4)
+                    HStack {
+                        Button("Copy Message") {
+                            UIPasteboard.general.string = vm.syncMessage
+                        }
+                        Spacer()
+                        Button("Clear") {
+                            vm.syncMessage = ""
+                        }
+                    }
+                }
+            }
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             Keychain.migrateLegacyPassword()
-            password = Keychain.read(Keychain.passwordKey) ?? ""
+            let stored = UserDefaults.standard.string(forKey: "password")
+                ?? Keychain.read(Keychain.passwordKey)
+                ?? ""
+            if !stored.isEmpty {
+                password = stored
+                vm.cachedPassword = stored
+                UserDefaults.standard.set(stored, forKey: "password")
+            } else if !vm.cachedPassword.isEmpty {
+                password = vm.cachedPassword
+            }
         }
         .onChange(of: password) { value in
-            if value.isEmpty {
-                Keychain.delete(Keychain.passwordKey)
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            UserDefaults.standard.set(trimmed, forKey: "password")
+            if !trimmed.isEmpty {
+                vm.cachedPassword = trimmed
+                Keychain.write(trimmed, for: Keychain.passwordKey)
             } else {
-                Keychain.write(value, for: Keychain.passwordKey)
+                Keychain.delete(Keychain.passwordKey)
             }
+        }
+    }
+
+    private func savePassword() {
+        let value = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(value, forKey: "password")
+        if !value.isEmpty {
+            vm.cachedPassword = value
+            Keychain.write(value, for: Keychain.passwordKey)
+        } else {
+            Keychain.delete(Keychain.passwordKey)
         }
     }
 
@@ -166,7 +210,9 @@ struct SettingView: View {
         user = ""
         password = ""
         sync_data = false
+        UserDefaults.standard.removeObject(forKey: "password")
         Keychain.delete(Keychain.passwordKey)
+        vm.cachedPassword = ""
         vm.resetSyncCursor(message: "Server settings removed.")
     }
 }

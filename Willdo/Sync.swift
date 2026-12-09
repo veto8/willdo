@@ -54,13 +54,10 @@ enum Keychain {
 
     static func migrateLegacyPassword() {
         let defaults = UserDefaults.standard
-        guard read(passwordKey) == nil,
-              let legacy = defaults.string(forKey: "password"),
-              !legacy.isEmpty else {
-            return
-        }
-        if write(legacy, for: passwordKey) {
-            defaults.removeObject(forKey: "password")
+        let legacy = defaults.string(forKey: "password") ?? ""
+        let keychain = read(passwordKey) ?? ""
+        if legacy.isEmpty, !keychain.isEmpty {
+            defaults.set(keychain, forKey: "password")
         }
     }
 }
@@ -75,7 +72,7 @@ struct CouchDBConfig {
         UserDefaults.standard.bool(forKey: "sync_data")
     }
 
-    static func load() throws -> CouchDBConfig {
+    static func load(passwordOverride: String? = nil) throws -> CouchDBConfig {
         let defaults = UserDefaults.standard
         var host = (defaults.string(forKey: "host") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let database = (defaults.string(forKey: "database") ?? "willdo").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,7 +94,9 @@ struct CouchDBConfig {
             throw CouchDBError(message: "Server URL must start with https://")
         }
         let user = (defaults.string(forKey: "user") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = (Keychain.read(Keychain.passwordKey) ?? defaults.string(forKey: "password") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedPassword = defaults.string(forKey: "password") ?? Keychain.read(Keychain.passwordKey) ?? ""
+        let override = (passwordOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = (override.isEmpty ? storedPassword : override).trimmingCharacters(in: .whitespacesAndNewlines)
         return CouchDBConfig(baseURL: baseURL, database: database, user: user, password: password)
     }
 
@@ -169,8 +168,18 @@ private func jsonSeq(_ value: Any?) -> String? {
     }
 }
 
-struct CouchDBClient {
+final class CouchDBClient {
     let config: CouchDBConfig
+    private var authRejected = false
+    private(set) var lastRequestInfo: String = ""
+
+    init(config: CouchDBConfig) {
+        self.config = config
+    }
+
+    private var hasCredentials: Bool {
+        !config.user.isEmpty && !config.password.isEmpty
+    }
 
     private func request(_ method: String, _ url: URL, body: Any? = nil, authenticate: Bool = true) -> URLRequest {
         var request = URLRequest(url: url)
@@ -180,7 +189,7 @@ struct CouchDBClient {
         if body != nil {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        if authenticate && (!config.user.isEmpty || !config.password.isEmpty) {
+        if authenticate && !authRejected && hasCredentials {
             let credentials = "\(config.user):\(config.password)"
             let encoded = Data(credentials.utf8).base64EncodedString()
             request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
@@ -192,11 +201,35 @@ struct CouchDBClient {
     }
 
     private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw CouchDBError(message: "No HTTP response")
+        let method = request.httpMethod ?? "GET"
+        let url = request.url?.absoluteString ?? ""
+        let auth = request.value(forHTTPHeaderField: "Authorization")
+        let authInfo: String
+        if let auth = auth {
+            if auth.hasPrefix("Basic ") {
+                authInfo = "Authorization: Basic <redacted> (user: \(config.user), password length: \(config.password.count))"
+            } else {
+                authInfo = "Authorization: <redacted>"
+            }
+        } else {
+            authInfo = "Authorization: (none) (user: \(config.user), password length: \(config.password.count))"
         }
-        return (data, http)
+        lastRequestInfo = "\(method) \(url)\n\(authInfo)"
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw CouchDBError(message: "No HTTP response\n\n\(lastRequestInfo)")
+            }
+            let bodyPreview = String(data: data.prefix(500), encoding: .utf8) ?? ""
+            lastRequestInfo += "\n-> HTTP \(http.statusCode)\n\(bodyPreview)"
+            return (data, http)
+        } catch let error as CouchDBError {
+            throw error
+        } catch {
+            lastRequestInfo += "\n-> ERROR \(error.localizedDescription)"
+            throw CouchDBError(message: "\(error.localizedDescription)\n\n\(lastRequestInfo)")
+        }
     }
 
     private func reason(from data: Data) -> String? {
@@ -219,7 +252,8 @@ struct CouchDBClient {
 
     private func checked(_ data: Data, _ response: HTTPURLResponse) throws -> Any {
         guard (200..<300).contains(response.statusCode) else {
-            throw CouchDBError(message: reason(from: data) ?? "HTTP \(response.statusCode)")
+            let msg = reason(from: data) ?? "HTTP \(response.statusCode)"
+            throw CouchDBError(message: "\(msg)\n\n\(lastRequestInfo)")
         }
         if data.isEmpty {
             return [String: Any]()
@@ -233,6 +267,7 @@ struct CouchDBClient {
         }
         var (data, response) = try await send(request("GET", url))
         if response.statusCode == 401 && (!config.user.isEmpty || !config.password.isEmpty) {
+            authRejected = true
             (data, response) = try await send(request("GET", url, authenticate: false))
         }
         if (200..<300).contains(response.statusCode) {
@@ -259,6 +294,7 @@ struct CouchDBClient {
         }
         var (data, response) = try await send(request("GET", url))
         if response.statusCode == 401 && (!config.user.isEmpty || !config.password.isEmpty) {
+            authRejected = true
             (data, response) = try await send(request("GET", url, authenticate: false))
         }
         let object = try checked(data, response)
@@ -274,6 +310,9 @@ struct CouchDBClient {
         guard let url = config.url(path: "/_bulk_docs") else {
             throw CouchDBError(message: "Invalid bulk URL")
         }
+        if authRejected && hasCredentials {
+            throw CouchDBError(message: "Authentication failed. Check username/password (server rejected the credentials).")
+        }
         let (data, response) = try await send(request("POST", url, body: ["docs": docs]))
         let object = try checked(data, response)
         return object as? [[String: Any]] ?? []
@@ -285,6 +324,7 @@ struct CouchDBClient {
         }
         var (data, response) = try await send(request("GET", url))
         if response.statusCode == 401 && (!config.user.isEmpty || !config.password.isEmpty) {
+            authRejected = true
             (data, response) = try await send(request("GET", url, authenticate: false))
         }
         if response.statusCode == 404 {

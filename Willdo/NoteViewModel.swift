@@ -16,6 +16,7 @@ class NoteViewModel: ObservableObject {
     @Published var isSyncing = false
     @Published var syncMessage = ""
     @Published var lastSyncAt: Int64 = 0
+    @Published var cachedPassword: String = ""
     var db: OpaquePointer?
     var path: String = "willdo8.sqlite"
 
@@ -367,7 +368,7 @@ extension NoteViewModel {
     }
 
     func setRev(id: String, rev: String, expectedUpdatedAt: Int64) {
-        let query = "UPDATE documents SET _rev=?, pending=CASE WHEN updated_at=? THEN 0 ELSE pending END WHERE _id=?;"
+        let query = "UPDATE documents SET _rev=?, pending=CASE WHEN updated_at<=? THEN 0 ELSE pending END WHERE _id=?;"
         var statement: OpaquePointer? = nil
         if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
             bindText(statement, 1, rev)
@@ -444,13 +445,23 @@ extension NoteViewModel {
         let results = try await client.bulkDocs(docs)
         var retry: [[String: Any]] = []
 
+        var pushErrors: [String] = []
         for result in results {
             guard let id = result["id"] as? String, let row = byID[id] else { continue }
             if let rev = result["rev"] as? String, (result["ok"] as? Bool) == true {
                 setRev(id: id, rev: rev, expectedUpdatedAt: row.updatedAt)
                 continue
             }
-            guard (result["error"] as? String) == "conflict" else { continue }
+            let err = result["error"] as? String ?? "unknown"
+            guard err == "conflict" else {
+                let reason = result["reason"] as? String
+                if let reason = reason {
+                    pushErrors.append("\(err): \(reason)")
+                } else {
+                    pushErrors.append(err)
+                }
+                continue
+            }
 
             if let remote = try await client.get(id: id), let remoteRev = remote["_rev"] as? String {
                 let remoteUpdated = jsonInt64(remote["updated_at"]) ?? 0
@@ -478,8 +489,21 @@ extension NoteViewModel {
                 guard let id = result["id"] as? String, let row = byID[id] else { continue }
                 if let rev = result["rev"] as? String, (result["ok"] as? Bool) == true {
                     setRev(id: id, rev: rev, expectedUpdatedAt: row.updatedAt)
+                } else {
+                    let err = result["error"] as? String ?? "unknown"
+                    let reason = result["reason"] as? String
+                    if let reason = reason {
+                        pushErrors.append("\(err): \(reason)")
+                    } else {
+                        pushErrors.append(err)
+                    }
                 }
             }
+        }
+
+        if !pushErrors.isEmpty {
+            let unique = Array(Set(pushErrors)).sorted()
+            throw CouchDBError(message: "Push failed for \(pending.count) pending document(s): \(unique.joined(separator: "; "))")
         }
     }
 
@@ -506,15 +530,20 @@ extension NoteViewModel {
     }
 
     @MainActor
-    func sync() async {
+    func sync(passwordOverride: String? = nil) async {
         guard !isSyncing else { return }
         Keychain.migrateLegacyPassword()
+        let override = (passwordOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveOverride = override.isEmpty ? (cachedPassword.isEmpty ? nil : cachedPassword) : override
         let config: CouchDBConfig
         do {
-            config = try CouchDBConfig.load()
+            config = try CouchDBConfig.load(passwordOverride: effectiveOverride)
         } catch {
             syncMessage = error.localizedDescription
             return
+        }
+        if !config.password.isEmpty {
+            cachedPassword = config.password
         }
 
         let serverKey = config.baseURL.absoluteString + "|" + config.database
@@ -524,7 +553,11 @@ extension NoteViewModel {
         setSyncState("last_server", serverKey)
 
         isSyncing = true
-        syncMessage = "Syncing…"
+        if !config.user.isEmpty && config.password.isEmpty {
+            syncMessage = "Syncing… (username is set but password is empty)"
+        } else {
+            syncMessage = "Syncing…"
+        }
         let client = CouchDBClient(config: config)
 
         do {
@@ -542,9 +575,9 @@ extension NoteViewModel {
             read()
             refresh_pending()
             if let pushError = pushError {
-                syncMessage = "Pulled remote changes, but push failed: \(pushError.localizedDescription)"
+                syncMessage = "Pulled remote changes, but push failed: \(pushError.localizedDescription)\n\n\(client.lastRequestInfo)"
             } else {
-                syncMessage = pendingCount == 0 ? "Synced" : "Synced — \(pendingCount) pending"
+                syncMessage = (pendingCount == 0 ? "Synced" : "Synced — \(pendingCount) pending") + "\n\n\(client.lastRequestInfo)"
             }
         } catch {
             syncMessage = error.localizedDescription
