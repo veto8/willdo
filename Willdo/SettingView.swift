@@ -7,6 +7,7 @@
 
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct SettingView: View {
     @ObservedObject var vm: NoteViewModel
@@ -18,6 +19,10 @@ struct SettingView: View {
     @State private var password = ""
     @State private var showPassword = false
     @State private var showRemoveConfirm = false
+    @State private var showExporter = false
+    @State private var showImporter = false
+    @State private var exportDoc = JSONDocumentFile()
+    @State private var dataMessage = ""
 
     private var statusText: String {
         if vm.isSyncing { return "Syncing" }
@@ -133,6 +138,30 @@ struct SettingView: View {
                 }
             }
 
+            Section(
+                header: Text("Data"),
+                footer: Text("Export saves all local documents (including deleted tombstones) as a JSON file. Import adds/replaces documents from a Willdo JSON export and marks them for sync.")
+            ) {
+                Button("Export Docs as JSON") {
+                    do {
+                        exportDoc = JSONDocumentFile(data: try vm.exportDocumentsData())
+                        dataMessage = ""
+                        showExporter = true
+                    } catch {
+                        dataMessage = "Export failed: \(error.localizedDescription)"
+                    }
+                }
+                Button("Import Docs from JSON") {
+                    dataMessage = ""
+                    showImporter = true
+                }
+                if !dataMessage.isEmpty {
+                    Text(dataMessage)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+            }
+
             Section(header: Text("About")) {
                 Link("Privacy Policy", destination: URL(string: "https://veto8.github.io/willdo/privacy.html")!)
                 Link("Support", destination: URL(string: "https://veto8.github.io/willdo/support.html")!)
@@ -191,6 +220,34 @@ struct SettingView: View {
                 Keychain.delete(Keychain.passwordKey)
             }
         }
+        .fileExporter(
+            isPresented: $showExporter,
+            document: exportDoc,
+            contentType: .json,
+            defaultFilename: "willdo-docs.json"
+        ) { result in
+            switch result {
+            case .success:
+                dataMessage = "Exported docs."
+            case .failure(let error):
+                dataMessage = "Export failed: \(error.localizedDescription)"
+            }
+        }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.json]
+        ) { result in
+            do {
+                let url = try result.get()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let data = try Data(contentsOf: url)
+                let count = try vm.importDocumentsData(data)
+                dataMessage = "Imported \(count) document(s)."
+            } catch {
+                dataMessage = "Import failed: \(error.localizedDescription)"
+            }
+        }
     }
 
     private func savePassword() {
@@ -214,5 +271,22 @@ struct SettingView: View {
         Keychain.delete(Keychain.passwordKey)
         vm.cachedPassword = ""
         vm.resetSyncCursor(message: "Server settings removed.")
+    }
+}
+
+struct JSONDocumentFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+
+    init(data: Data = Data("{}".utf8)) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

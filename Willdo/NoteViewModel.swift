@@ -245,6 +245,15 @@ class NoteViewModel: ObservableObject {
         Task { await syncIfEnabled() }
     }
 
+    private func jsonInt64(_ value: Any?) -> Int64? {
+        if let n = value as? Int64 { return n }
+        if let n = value as? Int { return Int64(n) }
+        if let n = value as? Double { return Int64(n) }
+        if let n = value as? NSNumber { return n.int64Value }
+        if let s = value as? String { return Int64(s) }
+        return nil
+    }
+
     private func normalizedTitle(_ title: String, content: String) -> String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
@@ -256,6 +265,112 @@ class NoteViewModel: ObservableObject {
             return String(first[..<end]) + "..."
         }
         return first
+    }
+
+    func allDocuments() -> [Document] {
+        var rows: [Document] = []
+        let query = "SELECT _id,_rev,type,doc,seq,pending,deleted,updated_at FROM documents ORDER BY updated_at DESC;"
+        var statement: OpaquePointer? = nil
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { return rows }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let idText = sqlite3_column_text(statement, 0),
+                  let typeText = sqlite3_column_text(statement, 2),
+                  let docText = sqlite3_column_text(statement, 3) else { continue }
+            let seq: Int64? = sqlite3_column_type(statement, 4) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, 4)
+            rows.append(Document(
+                id: String(cString: idText),
+                rev: sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? "",
+                type: String(cString: typeText),
+                doc: String(cString: docText),
+                seq: seq,
+                pending: sqlite3_column_int(statement, 5) != 0,
+                deleted: sqlite3_column_int(statement, 6) != 0,
+                updatedAt: sqlite3_column_int64(statement, 7)
+            ))
+        }
+        sqlite3_finalize(statement)
+        return rows
+    }
+
+    func exportDocumentsData() throws -> Data {
+        let docs = allDocuments().map { row -> [String: Any] in
+            var body: Any = row.doc
+            if let data = row.doc.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data) {
+                body = parsed
+            }
+            return [
+                "_id": row.id,
+                "_rev": row.rev,
+                "type": row.type,
+                "doc": body,
+                "deleted": row.deleted,
+                "updated_at": row.updatedAt
+            ]
+        }
+        let payload: [String: Any] = [
+            "format": "willdo.export.v1",
+            "exported_at": Int64(Date().timeIntervalSince1970),
+            "documents": docs
+        ]
+        return try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    @discardableResult
+    func importDocumentsData(_ data: Data) throws -> Int {
+        let object = try JSONSerialization.jsonObject(with: data)
+        let items: [[String: Any]]
+        if let dict = object as? [String: Any], let docs = dict["documents"] as? [[String: Any]] {
+            items = docs
+        } else if let docs = object as? [[String: Any]] {
+            items = docs
+        } else {
+            throw CouchDBError(message: "Invalid import file format")
+        }
+
+        var imported = 0
+        for item in items {
+            guard let id = item["_id"] as? String, !id.isEmpty else { continue }
+            let type = item["type"] as? String ?? "note"
+            let rev = item["_rev"] as? String ?? ""
+            let deleted = (item["deleted"] as? Bool) ?? false
+            let updatedAt = jsonInt64(item["updated_at"]) ?? Int64(Date().timeIntervalSince1970)
+            let docValue = item["doc"] ?? item
+            let docData: Data
+            if let dict = docValue as? [String: Any] {
+                var body = dict
+                body["updated_at"] = updatedAt
+                body["type"] = body["type"] as? String ?? type
+                docData = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+            } else if let str = docValue as? String {
+                docData = Data(str.utf8)
+            } else {
+                docData = Data("{}".utf8)
+            }
+            let doc = String(data: docData, encoding: .utf8) ?? "{}"
+
+            let query = "INSERT OR REPLACE INTO documents (_id,_rev,type,doc,seq,pending,deleted,updated_at) VALUES (?,?,?,?,NULL,1,?,?);"
+            var statement: OpaquePointer? = nil
+            if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
+                bindText(statement, 1, id)
+                bindText(statement, 2, rev)
+                bindText(statement, 3, type)
+                bindText(statement, 4, doc)
+                sqlite3_bind_int(statement, 5, deleted ? 1 : 0)
+                sqlite3_bind_int64(statement, 6, updatedAt)
+                if sqlite3_step(statement) == SQLITE_DONE {
+                    imported += 1
+                }
+            }
+            sqlite3_finalize(statement)
+        }
+
+        read()
+        refresh_pending()
+        if imported > 0 {
+            autosync()
+        }
+        return imported
     }
 }
 
