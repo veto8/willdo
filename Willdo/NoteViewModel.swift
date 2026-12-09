@@ -176,6 +176,7 @@ class NoteViewModel: ObservableObject {
         let now = insert_note(id: id, title: title, content: content, pending: true)
         notes.insert(Note(id: id, title: title, content: content, updatedAt: now), at: 0)
         refresh_pending()
+        autosync()
     }
 
     func update_note(id: String, title: String, content: String) {
@@ -209,6 +210,7 @@ class NoteViewModel: ObservableObject {
             read()
         }
         refresh_pending()
+        autosync()
     }
 
     func delete(_ notes: [Note]) {
@@ -218,6 +220,7 @@ class NoteViewModel: ObservableObject {
         let ids = Set(notes.map { $0.id })
         self.notes.removeAll { ids.contains($0.id) }
         refresh_pending()
+        autosync()
     }
 
     func restore(_ notes: [Note]) {
@@ -235,6 +238,11 @@ class NoteViewModel: ObservableObject {
         }
         read()
         refresh_pending()
+        autosync()
+    }
+
+    private func autosync() {
+        Task { await syncIfEnabled() }
     }
 
     private func normalizedTitle(_ title: String, content: String) -> String {
