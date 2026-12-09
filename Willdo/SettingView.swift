@@ -15,6 +15,7 @@ struct SettingView: View {
     @AppStorage("user") var user = ""
     @AppStorage("sync_data") var sync_data = false
     @State private var password = ""
+    @State private var showPassword = false
     @State private var showRemoveConfirm = false
 
     private var statusText: String {
@@ -48,7 +49,23 @@ struct SettingView: View {
                 TextField("Username", text: $user)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
-                SecureField("Password", text: $password)
+                HStack {
+                    if showPassword {
+                        TextField("Password", text: $password)
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                    } else {
+                        SecureField("Password", text: $password)
+                    }
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showPassword ? "Hide password" : "Show password")
+                }
             }
 
             Section(

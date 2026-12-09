@@ -96,8 +96,8 @@ struct CouchDBConfig {
         } else if scheme != "https" {
             throw CouchDBError(message: "Server URL must start with https://")
         }
-        let user = defaults.string(forKey: "user") ?? ""
-        let password = Keychain.read(Keychain.passwordKey) ?? defaults.string(forKey: "password") ?? ""
+        let user = (defaults.string(forKey: "user") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = (Keychain.read(Keychain.passwordKey) ?? defaults.string(forKey: "password") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return CouchDBConfig(baseURL: baseURL, database: database, user: user, password: password)
     }
 
@@ -172,7 +172,7 @@ private func jsonSeq(_ value: Any?) -> String? {
 struct CouchDBClient {
     let config: CouchDBConfig
 
-    private func request(_ method: String, _ url: URL, body: Any? = nil) -> URLRequest {
+    private func request(_ method: String, _ url: URL, body: Any? = nil, authenticate: Bool = true) -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 30
@@ -180,7 +180,7 @@ struct CouchDBClient {
         if body != nil {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        if !config.user.isEmpty || !config.password.isEmpty {
+        if authenticate && (!config.user.isEmpty || !config.password.isEmpty) {
             let credentials = "\(config.user):\(config.password)"
             let encoded = Data(credentials.utf8).base64EncodedString()
             request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
@@ -231,7 +231,10 @@ struct CouchDBClient {
         guard let url = config.url(path: "") else {
             throw CouchDBError(message: "Invalid server URL")
         }
-        let (data, response) = try await send(request("GET", url))
+        var (data, response) = try await send(request("GET", url))
+        if response.statusCode == 401 && (!config.user.isEmpty || !config.password.isEmpty) {
+            (data, response) = try await send(request("GET", url, authenticate: false))
+        }
         if (200..<300).contains(response.statusCode) {
             return
         }
@@ -254,7 +257,10 @@ struct CouchDBClient {
         guard let url = config.url(path: "/_changes", query: query) else {
             throw CouchDBError(message: "Invalid changes URL")
         }
-        let (data, response) = try await send(request("GET", url))
+        var (data, response) = try await send(request("GET", url))
+        if response.statusCode == 401 && (!config.user.isEmpty || !config.password.isEmpty) {
+            (data, response) = try await send(request("GET", url, authenticate: false))
+        }
         let object = try checked(data, response)
         guard let dict = object as? [String: Any],
               let results = dict["results"] as? [[String: Any]] else {
@@ -277,7 +283,10 @@ struct CouchDBClient {
         guard let url = config.url(path: "/\(id)") else {
             throw CouchDBError(message: "Invalid document URL")
         }
-        let (data, response) = try await send(request("GET", url))
+        var (data, response) = try await send(request("GET", url))
+        if response.statusCode == 401 && (!config.user.isEmpty || !config.password.isEmpty) {
+            (data, response) = try await send(request("GET", url, authenticate: false))
+        }
         if response.statusCode == 404 {
             return nil
         }

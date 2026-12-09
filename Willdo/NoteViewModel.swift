@@ -529,14 +529,23 @@ extension NoteViewModel {
 
         do {
             try await client.ensureDatabase()
-            try await push(client)
+            var pushError: Error? = nil
+            do {
+                try await push(client)
+            } catch {
+                pushError = error
+            }
             try await pull(client)
             let now = Int64(Date().timeIntervalSince1970)
             setSyncState("last_sync_at", String(now))
             lastSyncAt = now
             read()
             refresh_pending()
-            syncMessage = pendingCount == 0 ? "Synced" : "Synced — \(pendingCount) pending"
+            if let pushError = pushError {
+                syncMessage = "Pulled remote changes, but push failed: \(pushError.localizedDescription)"
+            } else {
+                syncMessage = pendingCount == 0 ? "Synced" : "Synced — \(pendingCount) pending"
+            }
         } catch {
             syncMessage = error.localizedDescription
             read()
