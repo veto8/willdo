@@ -7,6 +7,7 @@
 import Foundation
 import SwiftUI
 import SQLite3
+import CouchDBSyncKit
 
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
