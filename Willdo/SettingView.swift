@@ -16,6 +16,7 @@ struct SettingView: View {
     @AppStorage("database") var database = "willdo"
     @AppStorage("user") var user = ""
     @AppStorage("sync_data") var sync_data = false
+    @AppStorage("database_auto") private var autoDatabase = ""
     @State private var password = ""
     @State private var showPassword = false
     @State private var showRemoveConfirm = false
@@ -23,6 +24,7 @@ struct SettingView: View {
     @State private var showImporter = false
     @State private var exportDoc = JSONDocumentFile()
     @State private var dataMessage = ""
+    @State private var autoDatabase = ""
 
     private var statusText: String {
         if vm.isSyncing { return "Syncing" }
@@ -228,9 +230,11 @@ struct SettingView: View {
             }
         }
         .onChange(of: user) { value in
-            guard database.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            let current = database.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard autoDatabase.isEmpty || current == autoDatabase else { return }
             let name = databaseName(for: value)
-            if !name.isEmpty { database = name }
+            database = name
+            autoDatabase = name
         }
         .fileExporter(
             isPresented: $showExporter,
@@ -279,6 +283,7 @@ struct SettingView: View {
         user = ""
         password = ""
         sync_data = false
+        autoDatabase = ""
         UserDefaults.standard.removeObject(forKey: "password")
         Keychain.delete(Keychain.passwordKey)
         vm.cachedPassword = ""
