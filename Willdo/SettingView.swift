@@ -24,7 +24,6 @@ struct SettingView: View {
     @State private var showImporter = false
     @State private var exportDoc = JSONDocumentFile()
     @State private var dataMessage = ""
-    @State private var autoDatabase = ""
 
     private var statusText: String {
         if vm.isSyncing { return "Syncing" }
