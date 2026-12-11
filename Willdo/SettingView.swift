@@ -40,19 +40,26 @@ struct SettingView: View {
         return formatter.string(from: date)
     }
 
+    private func databaseName(for username: String) -> String {
+        let trimmed = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let hex = trimmed.utf8.map { String(format: "%02x", $0) }.joined()
+        return "userdb-\(hex)"
+    }
+
     var body: some View {
         Form {
             Section(
                 header: Text("CouchDB Server"),
-                footer: Text("Use an https:// host for a remote server. Plain http:// is only allowed for localhost or a local network address. The database is created on first sync if it does not exist.")
+                footer: Text("Use an https:// host for a remote server. Plain http:// is only allowed for localhost or a local network address. The database is created on first sync if it does not exist. Leave Database empty and it is filled from the username as userdb-hex.")
             ) {
                 TextField("Hostname", text: $host)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
-                TextField("Database", text: $database)
+                TextField("Username", text: $user)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
-                TextField("Username", text: $user)
+                TextField("Database", text: $database)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
                 HStack {
@@ -219,6 +226,11 @@ struct SettingView: View {
             } else {
                 Keychain.delete(Keychain.passwordKey)
             }
+        }
+        .onChange(of: user) { value in
+            guard database.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            let name = databaseName(for: value)
+            if !name.isEmpty { database = name }
         }
         .fileExporter(
             isPresented: $showExporter,

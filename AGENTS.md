@@ -57,7 +57,9 @@ Agent rule: edit files only. Do not run `xcodebuild`, `swift`, `git`, or any
   publishes pending count, sync status and last-sync time, and implements push,
   pull and conflict handling
 - `Willdo/SettingView.swift` — CouchDB form bound to `@AppStorage` keys `host`,
-  `database`, `user`, `sync_data`; password in Keychain; **Sync Now**, status,
+  `database`, `user`, `sync_data`; fields in the order host, user, database,
+  password; an empty database is filled from the username as `userdb-<hex of
+  its UTF-8 bytes>`; password in Keychain; **Sync Now**, status,
   **Remove Server Settings**, and privacy/support links
 - `Willdo/Sync.swift` — `Keychain`, `CouchDBConfig`, `CouchDBClient`
   (`ensureDatabase`, `changes`, `bulkDocs`, `get`), `CouchDBError`, `jsonInt64`;
